@@ -18,7 +18,7 @@ from tarjomeh.core.pipeline import (
 from tarjomeh.core.term_notes import normalize_citation_house_style_text
 from tarjomeh.jobs.database import ChunkStatus, JobDatabase
 from tarjomeh.persian.orthography import apply_safe_persian_orthography
-from tarjomeh.runtime import runtime_capabilities
+from tarjomeh.runtime import RUNTIME_RELEASE, runtime_capabilities
 
 
 def test_final_candidate_identity_precedes_exact_quality_review() -> None:
@@ -182,7 +182,7 @@ def test_citation_rule_does_not_rewrite_persian_prose_list() -> None:
 
 def test_v1034_release_scripts_and_runtime_contract_are_complete() -> None:
     manifest = runtime_capabilities()
-    assert manifest["release"] == "v22.15"
+    assert manifest["release"] == RUNTIME_RELEASE
     for capability in (
         "identity_before_final_quality",
         "atomic_final_quality_checkpoint",

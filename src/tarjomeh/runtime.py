@@ -6,7 +6,7 @@ from collections import Counter
 import hashlib
 from typing import Any
 
-RUNTIME_RELEASE = "v22.16"
+RUNTIME_RELEASE = "v22.17"
 RUNTIME_REVISION = 1
 
 
@@ -21,6 +21,7 @@ def runtime_capabilities() -> dict[str, Any]:
         "release": RUNTIME_RELEASE,
         "revision": RUNTIME_REVISION,
         "capabilities": {
+            "verified_note_prompt_guidance": True,
             "geometry_bound_numeric_artifacts": True,
             "protected_raw_term_segments": True,
             "reference_tail_list_boundaries": True,
@@ -796,7 +797,27 @@ def runtime_behavior_probes() -> dict[str, bool]:
         **_v2214_behavior_probes(),
         **_v2215_behavior_probes(),
         **_v2216_behavior_probes(),
+        **_v2217_behavior_probes(),
     }
+
+
+def _v2217_behavior_probes() -> dict[str, bool]:
+    from tarjomeh.quality.note_evidence import note_prompt_guidance, paragraph_note_evidence
+
+    paragraph = "The ratio reached 46:1.3 The trend continued."
+    source = "Introduction.\n\n" + paragraph
+    index = paragraph.index(".3") + 1
+    evidence = paragraph_note_evidence(source, {"superscript_markers": [{
+        "text": "3", "offset": len(source) - len(paragraph) + index,
+        "context_before": "The ratio reached 46:1.", "context_after": " The trend continued.",
+    }]})
+    whole = note_prompt_guidance(source, evidence)
+    local = note_prompt_guidance(source, evidence, segment=paragraph)
+    return {"verified_note_prompt_guidance": (
+        '"paragraph": 2' in whole and '"target_superscript": "\u00b3"' in whole
+        and '"paragraph": 1' in local and not note_prompt_guidance(source, evidence, segment="Introduction.")
+        and not note_prompt_guidance(source + "!", evidence)
+    )}
 
 
 def _v2216_behavior_probes() -> dict[str, bool]:

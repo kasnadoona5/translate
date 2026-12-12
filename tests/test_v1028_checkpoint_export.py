@@ -4,7 +4,7 @@ import ast
 import re
 from pathlib import Path
 
-from tarjomeh.runtime import runtime_capabilities
+from tarjomeh.runtime import RUNTIME_RELEASE, runtime_capabilities
 
 
 def test_v1028_audit_scripts_embed_valid_python() -> None:
@@ -46,6 +46,6 @@ def test_v1028_deployment_is_scoped_and_checks_checkpoint_publish() -> None:
 
 def test_v1028_runtime_contract_declares_checkpoint_publish() -> None:
     manifest = runtime_capabilities()
-    assert manifest["release"] == "v22.15"
+    assert manifest["release"] == RUNTIME_RELEASE
     assert manifest["capabilities"]["checkpoint_preview_atomic_publish"] is True
     assert manifest["policy_versions"]["checkpoint_export"] == 3

@@ -4,7 +4,7 @@ import ast
 from pathlib import Path
 import re
 
-from tarjomeh.runtime import runtime_behavior_probes, runtime_capabilities
+from tarjomeh.runtime import RUNTIME_RELEASE, runtime_behavior_probes, runtime_capabilities
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +47,7 @@ def test_v1040_deploy_keeps_9router_out_of_cleanup() -> None:
 def test_v1040_runtime_reports_pure_behavior_guards() -> None:
     manifest = runtime_capabilities()
     probes = runtime_behavior_probes()
-    assert manifest["release"] == "v22.15"
+    assert manifest["release"] == RUNTIME_RELEASE
     for name in (
         "opt_in_book_term_review_is_off_by_default",
         "reviewed_terms_are_paragraph_scoped",

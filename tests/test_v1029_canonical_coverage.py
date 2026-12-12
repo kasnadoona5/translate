@@ -20,7 +20,7 @@ from tarjomeh.core.pipeline import (
 )
 from tarjomeh.jobs.database import ChunkStatus, JobDatabase
 from tarjomeh.quality.critique import TranslationCritique
-from tarjomeh.runtime import runtime_capabilities
+from tarjomeh.runtime import RUNTIME_RELEASE, runtime_capabilities
 
 
 class _AcceptingGate:
@@ -261,7 +261,7 @@ def test_v1029_release_contract_and_scripts_are_valid() -> None:
     ]
     scripts = [path.read_text(encoding="utf-8") for path in paths]
 
-    assert runtime_capabilities()["release"] == "v22.15"
+    assert runtime_capabilities()["release"] == RUNTIME_RELEASE
     assert 'TAG="v10.29.1"' in scripts[0]
     assert 'git diff --quiet v10.27.0 "$TAG"' in scripts[0]
     assert 'ARG BASE_IMAGE' in scripts[0]

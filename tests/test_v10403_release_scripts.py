@@ -4,7 +4,7 @@ import ast
 import re
 from pathlib import Path
 
-from tarjomeh.runtime import runtime_behavior_probes, runtime_capabilities
+from tarjomeh.runtime import RUNTIME_RELEASE, runtime_behavior_probes, runtime_capabilities
 
 ROOT = Path(__file__).resolve().parents[1]
 NEW_CAPABILITIES = (
@@ -63,7 +63,7 @@ def test_v10403_deploy_is_tarjomeh_only_and_disk_guarded() -> None:
 
 def test_v10403_runtime_capabilities_and_probes_are_pure_and_enabled() -> None:
     manifest = runtime_capabilities()
-    assert manifest["release"] == "v22.15"
+    assert manifest["release"] == RUNTIME_RELEASE
     for name in NEW_CAPABILITIES:
         assert manifest["capabilities"][name] is True
     assert manifest["policy_versions"]["render_identity"] == 3

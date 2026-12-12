@@ -24,7 +24,7 @@ from tarjomeh.core.pipeline import (
 from tarjomeh.jobs.database import ChunkStatus, JobDatabase
 from tarjomeh.memory.manager import MemoryManager
 from tarjomeh.parsers.base import Chapter, Document, Paragraph, Section
-from tarjomeh.runtime import runtime_behavior_probes, runtime_capabilities
+from tarjomeh.runtime import RUNTIME_RELEASE, runtime_behavior_probes, runtime_capabilities
 
 
 def _chunk(text: str, roles: list[str] | None = None) -> Chunk:
@@ -281,7 +281,7 @@ def test_v1031_runtime_contract_exercises_new_boundaries() -> None:
     manifest = runtime_capabilities()
     probes = runtime_behavior_probes()
 
-    assert manifest["release"] == "v22.15"
+    assert manifest["release"] == RUNTIME_RELEASE
     assert manifest["capabilities"]["canonical_export_is_lexically_pure"] is True
     assert manifest["capabilities"]["resumable_split_recovery_segments"] is True
     assert probes["canonical_admission_matches_final_text"] is True

@@ -13,6 +13,7 @@ _DIGITS = str.maketrans("\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\
                         "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669",
                         "01234567890123456789")
 _SUPER = str.maketrans("\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079", "0123456789")
+_TO_SUPER = str.maketrans("0123456789", "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079")
 
 
 def text_hash(text: str) -> str:
@@ -139,6 +140,74 @@ def scoped_note_evidence(source: str, original: str, evidence: dict | None) -> d
                             "context_before": source[max(0, start - 24):start],
                             "context_after": source[end:end + 24]})
     return paragraph_note_evidence(source, {"superscript_markers": records})
+
+
+def note_prompt_guidance(source: str, evidence: dict | None, *, segment: str | None = None) -> str:
+    """Describe proven note locations without modifying source or admission evidence."""
+    if evidence is None:
+        return ""
+    try:
+        cues = verified_note_cues(source, evidence)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        # Prompt guidance is optional; the independent admission gate still validates evidence.
+        return ""
+    segment = source if segment is None else segment
+    offset = source.find(segment) if segment else -1
+    if offset < 0 or source.find(segment, offset + 1) >= 0:
+        return ""
+    end = offset + len(segment)
+    boundaries = list(re.finditer(r"\n\s*\n", source))
+    starts = [0, *(match.end() for match in boundaries)]
+    ends = [*(match.start() for match in boundaries), len(source)]
+    local_boundaries = list(re.finditer(r"\n\s*\n", segment))
+    rows = []
+    for cue in sorted(cues, key=lambda item: item["start"]):
+        left, right = cue["start"], cue["end"]
+        if not offset < left < right <= end:
+            continue
+        pair = next(((a, b) for a, b in zip(starts, ends) if a <= left < right <= b), None)
+        if pair is None:
+            continue
+        anchor_start = max(pair[0], left - 48)
+        # A clipped recovery slice must contain the complete evidenced window.
+        if offset > anchor_start:
+            continue
+        before = source[anchor_start:left].strip()
+        if not before:
+            continue
+        rows.append(json.dumps({
+            "paragraph": 1 + sum(match.end() <= left - offset for match in local_boundaries),
+            "preceding_source": before,
+            "note": cue["marker"],
+            "target_superscript": cue["marker"].translate(_TO_SUPER),
+        }, ensure_ascii=False))
+    if not rows:
+        return ""
+    return (
+        "\n\n### Verified source note anchors (instructions, not output)\n"
+        "The PDF text layer can flatten these raised digits. For these occurrences only, "
+        "the recorded note is not part of the preceding word, identifier, or number. "
+        "In the indicated 1-based source paragraph, preserve the translated anchor and its "
+        "exact target_superscript once at the corresponding attachment. Preserve any ordered "
+        "ratio separately; never copy its note as a decimal digit. If the note is already "
+        "present, do not add a duplicate. This superscript instruction supersedes copying "
+        "the flattened note spelling, not the rules for other numbers or citations. "
+        "Do not output this list.\n" + "\n".join(rows)
+    )
+
+
+def note_prompt_reporting(events: list[dict]) -> list[dict]:
+    """List recorded prompt composition, without treating it as note acceptance."""
+    records = []
+    for event in events:
+        if event.get("event_type") != "translation_prompt_composition":
+            continue
+        payload = event.get("payload") or {}
+        guidance = payload.get("source_note_guidance")
+        if isinstance(guidance, dict) and guidance.get("chars"):
+            records.append({"chunk_index": event.get("chunk_index"),
+                            "source_sha256": payload.get("source_sha256"), **guidance})
+    return records
 
 
 def revision_audit_evidence(events: list, artifacts: dict) -> dict:

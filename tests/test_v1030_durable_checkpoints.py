@@ -13,7 +13,7 @@ from tarjomeh.chunking.chunker import Chunk
 from tarjomeh.core.config import TarjomehConfig
 from tarjomeh.core.pipeline import TranslationPipeline
 from tarjomeh.jobs.database import ChunkStatus, JobDatabase, JobStatus
-from tarjomeh.runtime import runtime_capabilities
+from tarjomeh.runtime import RUNTIME_RELEASE, runtime_capabilities
 
 
 def _config(*, output_format: str = "txt") -> TarjomehConfig:
@@ -259,7 +259,7 @@ def test_pending_retry_rederives_preview_scope_from_current_config() -> None:
 
 def test_v1030_runtime_declares_durable_checkpoint_policy() -> None:
     manifest = runtime_capabilities()
-    assert manifest["release"] == "v22.15"
+    assert manifest["release"] == RUNTIME_RELEASE
     assert manifest["capabilities"]["durable_chapter_checkpoint_recovery"] is True
     assert manifest["policy_versions"]["checkpoint_export"] == 3
 

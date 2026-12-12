@@ -17,7 +17,7 @@ from tarjomeh.core.pipeline import (
 )
 from tarjomeh.jobs.database import ChunkStatus, JobDatabase
 from tarjomeh.quality.structure_audit import audit_payload
-from tarjomeh.runtime import runtime_behavior_probes, runtime_capabilities
+from tarjomeh.runtime import RUNTIME_RELEASE, runtime_behavior_probes, runtime_capabilities
 
 
 SOURCE = (
@@ -140,7 +140,7 @@ def test_unattested_replacement_cannot_resolve_pending_recovery(tmp_path) -> Non
 
 
 def test_v1037_runtime_and_operator_scripts_preserve_safety_contract() -> None:
-    assert runtime_capabilities()["release"] == "v22.15"
+    assert runtime_capabilities()["release"] == RUNTIME_RELEASE
     assert all(runtime_behavior_probes().values())
     deploy = Path("scripts/deploy_tarjomeh_v1037.sh").read_text(
         encoding="utf-8"

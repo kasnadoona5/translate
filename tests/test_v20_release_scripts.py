@@ -6,7 +6,7 @@ import ast
 import re
 from pathlib import Path
 
-from tarjomeh.runtime import runtime_behavior_probes, runtime_capabilities
+from tarjomeh.runtime import RUNTIME_RELEASE, runtime_behavior_probes, runtime_capabilities
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -59,7 +59,7 @@ def test_v20_audits_are_parseable_and_fail_closed() -> None:
 
 def test_v20_runtime_capabilities_and_pure_probes() -> None:
     manifest = runtime_capabilities()
-    assert manifest["release"] == "v22.15"
+    assert manifest["release"] == RUNTIME_RELEASE
     assert manifest["capabilities"]["selected_chapter_term_index"]
     assert manifest["capabilities"]["bilingual_docx_identity"]
     assert manifest["policy_versions"]["book_term_scope"] == 6

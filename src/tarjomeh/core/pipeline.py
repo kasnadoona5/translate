@@ -105,7 +105,7 @@ from tarjomeh.quality.critique import TranslationCritique
 from tarjomeh.quality.refiner import TranslationRefiner
 from tarjomeh.quality.back_translator import BackTranslator
 from tarjomeh.quality.structure_audit import audit_payload
-from tarjomeh.quality.note_evidence import attach_chunk_note_evidence
+from tarjomeh.quality.note_evidence import attach_chunk_note_evidence, note_prompt_guidance
 from tarjomeh.quality.integrity import (
     PostEditIntegrityGate,
     extract_identifiers,
@@ -10841,7 +10841,9 @@ class TranslationPipeline:
         try:
             result = self._run_async(refiner_tool.refine_with_decision(
                 chunk.text, translation, routed, terminology=terminology,
-                review_context=review_context,
+                review_context=review_context + note_prompt_guidance(
+                    chunk.text, chunk.metadata.get("source_note_evidence_v1"),
+                ),
             ))
             report.update({"refiner_valid": result.valid, "refiner_attempts": result.attempts})
             if result.valid:
@@ -11548,11 +11550,15 @@ class TranslationPipeline:
             separators=(",", ":"),
         )
 
+        note_evidence = chunk.metadata.get("source_note_evidence_v1")
+        note_guidance = note_prompt_guidance(chunk.text, note_evidence)
+
         def build_translation_prompt(
             source_text: str,
             previous: str,
             recovery_context: str = "",
             recovery_segment_id: str = "",
+            note_source_segment: str | None = None,
         ) -> str:
             paragraph_count = len([
                 paragraph for paragraph in source_text.split("\n\n")
@@ -11586,7 +11592,11 @@ class TranslationPipeline:
                 )
             if recovery_segment_id:
                 prompt += _recovery_segment_instruction(recovery_segment_id)
-            return prompt
+            return prompt + (
+                note_guidance if note_source_segment is None else note_prompt_guidance(
+                    chunk.text, note_evidence, segment=note_source_segment,
+                )
+            )
 
         user_content = build_translation_prompt(chunk.text, prev_trans)
         if use_paragraph_protocol:
@@ -11669,6 +11679,10 @@ class TranslationPipeline:
             "components": component_sizes,
             "component_evidence": evidence_references,
             "source_sha256": hashlib.sha256(chunk.text.encode("utf-8")).hexdigest(),
+            **({"source_note_guidance": {
+                "sha256": hashlib.sha256(note_guidance.encode("utf-8")).hexdigest(),
+                "chars": len(note_guidance),
+            }} if note_guidance else {}),
             "duplication": duplication,
             "total_chars": len(user_content),
             "total_estimated_tokens": total_estimated_tokens,
@@ -11880,6 +11894,7 @@ class TranslationPipeline:
                         effective_previous,
                         recovery_context=effective_context,
                         recovery_segment_id=segment_id,
+                        note_source_segment=source_text,
                     )
                     cache_identity = _recovery_segment_cache_identity(
                         segment_id=segment_id,
@@ -12044,7 +12059,7 @@ class TranslationPipeline:
                         encoded_group, group_markers = encode_paragraphs(group_source)
                         group_previous = "" if strict_target_only else continuity
                         group_prompt = build_translation_prompt(
-                            encoded_group, group_previous
+                            encoded_group, group_previous, note_source_segment=group_source,
                         ) + protocol_instruction(group_markers)
                         group_diagnostics: dict[str, Any] = {
                             "group_index": group_index,
@@ -12372,7 +12387,7 @@ class TranslationPipeline:
                         protocol_instruction(repair_markers)
                         if repair_markers else ""
                     ),
-                )
+                ) + note_guidance
                 repair_event: dict[str, Any] = {
                     "stage": "initial_translation_integrity_repair",
                     "attempted": True,
@@ -13554,7 +13569,7 @@ class TranslationPipeline:
                 before_chars = len(before_translation)
                 refinement_source = chunk.text
                 refinement_translation = translation
-                refinement_context = qa_context
+                refinement_context = qa_context + note_guidance
                 refinement_markers: list[str] = []
                 source_for_refinement, source_refinement_markers = (
                     encode_paragraph_units(_chunk_source_paragraphs(chunk))
@@ -13570,7 +13585,7 @@ class TranslationPipeline:
                     refinement_translation = translation_for_refinement
                     refinement_markers = source_refinement_markers
                     refinement_context = (
-                        qa_context + protocol_instruction(refinement_markers)
+                        qa_context + protocol_instruction(refinement_markers) + note_guidance
                     )
                 try:
                     _annotate_reviewed_term_conflicts(
@@ -15472,7 +15487,7 @@ Output ONLY the corrected Persian translation.
                                 translation,
                                 final_critique_rep,
                                 terminology=terminology_ctx,
-                                review_context=qa_context,
+                                review_context=qa_context + note_guidance,
                             )
                         )
                         final_repair_event.update({

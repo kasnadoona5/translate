@@ -13,7 +13,7 @@ from tarjomeh.memory.proper_nouns import (
     automatic_terminology_risk_reasons,
     low_authority_mapping_category,
 )
-from tarjomeh.runtime import runtime_behavior_probes, runtime_capabilities
+from tarjomeh.runtime import RUNTIME_RELEASE, runtime_behavior_probes, runtime_capabilities
 
 
 def _critique(
@@ -219,7 +219,7 @@ def test_v1033_runtime_and_release_scripts_are_complete() -> None:
     manifest = runtime_capabilities()
     probes = runtime_behavior_probes()
 
-    assert manifest["release"] == "v22.15"
+    assert manifest["release"] == RUNTIME_RELEASE
     assert manifest["capabilities"]["post_rollback_final_evidence"] is True
     assert manifest["capabilities"]["objective_candidate_ranking"] is True
     assert manifest["capabilities"]["contextual_morphology_quarantine"] is True

@@ -31,7 +31,7 @@ from tarjomeh.quality.structure_audit import (
     audit_payload,
     audit_structure,
 )
-from tarjomeh.runtime import runtime_capabilities
+from tarjomeh.runtime import RUNTIME_RELEASE, runtime_capabilities
 
 
 def test_v1027_audit_scripts_embed_valid_python() -> None:
@@ -276,7 +276,7 @@ def test_genre_guidance_changes_style_dimensions_not_terminology_authority() -> 
 def test_runtime_capability_manifest_is_versioned_and_complete() -> None:
     manifest = runtime_capabilities()
 
-    assert manifest["release"] == "v22.15"
+    assert manifest["release"] == RUNTIME_RELEASE
     assert manifest["revision"] >= 1
     assert all(manifest["capabilities"].values())
     assert manifest["capabilities"]["four_layer_memory"] is True
