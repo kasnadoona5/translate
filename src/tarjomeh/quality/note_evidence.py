@@ -9,6 +9,8 @@ import unicodedata
 from copy import deepcopy
 from typing import Any
 
+from tarjomeh.core.paragraph_protocol import paragraph_spans
+
 _DIGITS = str.maketrans("\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9"
                         "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669",
                         "01234567890123456789")
@@ -93,6 +95,19 @@ def verified_note_cues(source: str, evidence: dict | None) -> list[dict]:
     return deepcopy(rebuilt["cues"])
 
 
+def note_paragraph_spans(source: str, evidence: dict | None) -> list[tuple[int, int]]:
+    """Use complete paragraph spans from already-validated chunk note evidence."""
+    parts = (evidence or {}).get("paragraphs") or []
+    spans = [tuple(part["span"]) for part in parts]
+    if spans and not any(
+        source[left:right].strip()
+        for left, right in zip([0, *(end for _, end in spans)],
+                               [*(start for start, _ in spans), len(source)], strict=True)
+    ):
+        return spans
+    return paragraph_spans(source)
+
+
 def attach_chunk_note_evidence(document: Any, chunks: list) -> None:
     """Add evidence after chunking; source bytes, indices and parser stay intact."""
     from tarjomeh.quality.numeric_artifacts import attach_formula_evidence
@@ -129,9 +144,9 @@ def scoped_note_evidence(source: str, original: str, evidence: dict | None) -> d
     cues = verified_note_cues(original, evidence)
     if source == original:
         return evidence
-    if not source or original.count(source) != 1:
+    offset = original.find(source) if source else -1
+    if offset < 0 or original.find(source, offset + 1) >= 0:
         return None
-    offset = original.index(source)
     records = []
     for cue in cues:
         if offset <= cue["start"] < cue["end"] <= offset + len(source):
@@ -156,19 +171,19 @@ def note_prompt_guidance(source: str, evidence: dict | None, *, segment: str | N
     if offset < 0 or source.find(segment, offset + 1) >= 0:
         return ""
     end = offset + len(segment)
-    boundaries = list(re.finditer(r"\n\s*\n", source))
-    starts = [0, *(match.end() for match in boundaries)]
-    ends = [*(match.start() for match in boundaries), len(source)]
-    local_boundaries = list(re.finditer(r"\n\s*\n", segment))
+    spans = [(a, b) for a, b in note_paragraph_spans(source, evidence)
+             if a < end and b > offset]
     rows = []
     for cue in sorted(cues, key=lambda item: item["start"]):
         left, right = cue["start"], cue["end"]
         if not offset < left < right <= end:
             continue
-        pair = next(((a, b) for a, b in zip(starts, ends) if a <= left < right <= b), None)
-        if pair is None:
+        location = next(((i, a) for i, (a, b) in enumerate(spans, 1)
+                         if a <= left < right <= b), None)
+        if location is None:
             continue
-        anchor_start = max(pair[0], left - 48)
+        ordinal, start = location
+        anchor_start = max(start, left - 48)
         # A clipped recovery slice must contain the complete evidenced window.
         if offset > anchor_start:
             continue
@@ -176,7 +191,7 @@ def note_prompt_guidance(source: str, evidence: dict | None, *, segment: str | N
         if not before:
             continue
         rows.append(json.dumps({
-            "paragraph": 1 + sum(match.end() <= left - offset for match in local_boundaries),
+            "paragraph": ordinal,
             "preceding_source": before,
             "note": cue["marker"],
             "target_superscript": cue["marker"].translate(_TO_SUPER),
@@ -245,7 +260,9 @@ def _rejected_note_finding(value: Any, rejected: bool = False) -> bool:
     if isinstance(value, dict):
         rejected = rejected or value.get("accepted") is False or value.get("committed") is False
         if (rejected and value.get("severity", "blocking") == "blocking"
-                and value.get("check_id") in {"note_markers_missing", "note_markers_surplus"}):
+                and value.get("check_id") in {
+                    "note_markers_missing", "note_markers_surplus", "source_note_paragraph_mismatch",
+                }):
             return True
         return any(_rejected_note_finding(item, rejected) for item in value.values())
     return isinstance(value, list) and any(_rejected_note_finding(item, rejected) for item in value)

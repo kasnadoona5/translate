@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 
-from tarjomeh.quality.note_evidence import text_hash, verified_note_cues
+from tarjomeh.core.paragraph_protocol import paragraph_spans
+from tarjomeh.quality.note_evidence import note_paragraph_spans, text_hash, verified_note_cues
 
 _DIGITS = str.maketrans("\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9"
                         "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669",
@@ -20,7 +21,6 @@ _TARGET_RATIO = re.compile(
     r"(?<![\w.:/+\-])(?=(([0-9]+)(?:[ \t]*:[ \t]*|[ \t]+\u0628\u0647[ \t]+)"
     r"([0-9]+)(?![\w:/+\-]|[.\u066b][0-9])))"
 )
-_PARAGRAPH = re.compile(r"\n\s*\n")
 
 
 def line_formula_records(spans: list[dict], text: str, direction: tuple) -> list[dict]:
@@ -81,15 +81,6 @@ def attach_formula_evidence(document, chunks: list) -> None:
             chunk.metadata["source_formula_evidence_v1"] = {"source_sha256": text_hash(chunk.text), "records": records}
 
 
-def _parts(text: str) -> list[tuple[int, int]]:
-    starts = [0]
-    ends = []
-    for match in _PARAGRAPH.finditer(text):
-        ends.append(match.start())
-        starts.append(match.end())
-    return list(zip(starts, [*ends, len(text)]))
-
-
 def _mask(text: str, spans: list[tuple[int, int]]) -> str:
     for start, end in sorted(set(spans), reverse=True):
         text = text[:start] + " " * (end - start) + text[end:]
@@ -115,9 +106,10 @@ def _verified_formula_spans(source: str, formula: dict):
                 yield start, end
 
 
-def project_numeric_artifacts(source: str, target: str, notes: dict | None,
-                              formula: dict | None, *, formula_source: str | None = None
-                              ) -> tuple[str, str, list[dict], list[dict]]:
+def project_numeric_artifacts(
+    source: str, target: str, notes: dict | None, formula: dict | None, *,
+    formula_source: str | None = None, source_paragraphs: tuple[str, ...] = (),
+) -> tuple[str, str, list[dict], list[dict]]:
     """Return matched numeric views, unmet typed obligations, and their locations."""
     obligations = []
     source_masks = []
@@ -141,14 +133,25 @@ def project_numeric_artifacts(source: str, target: str, notes: dict | None,
     if not obligations:
         return source, target, [], []
 
-    sources, targets = _parts(source), _parts(target)
-    if len(sources) != len(targets):
-        return source, target, [], []
+    sources, targets = note_paragraph_spans(source, notes), paragraph_spans(target)
+    if (
+        not (notes or {}).get("paragraphs")
+        and source_paragraphs
+        and "\n\n".join(source_paragraphs) == source
+    ):
+        sources = []
+        cursor = 0
+        for paragraph in source_paragraphs:
+            end = cursor + len(paragraph)
+            sources.append((cursor, end))
+            cursor = end + 2
     missing, evidence, used = [], [], set()
     target_masks = []
     for kind, start, end, value in sorted(set(obligations), key=lambda item: item[1]):
         para = next((i for i, (a, b) in enumerate(sources) if a <= start < end <= b), None)
-        if para is None:
+        if para is None or len(sources) != len(targets):
+            missing.append({"kind": kind, "source_span": [start, end], "value": list(value),
+                            "reason": "paragraph_alignment_unverified"})
             continue
         a, b = targets[para]
         pattern = _TARGET_RATIO if kind == "ratio" else _TARGET_FORMULA

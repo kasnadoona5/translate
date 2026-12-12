@@ -6,7 +6,7 @@ from collections import Counter
 import hashlib
 from typing import Any
 
-RUNTIME_RELEASE = "v22.17"
+RUNTIME_RELEASE = "v22.18"
 RUNTIME_REVISION = 1
 
 
@@ -21,6 +21,7 @@ def runtime_capabilities() -> dict[str, Any]:
         "release": RUNTIME_RELEASE,
         "revision": RUNTIME_REVISION,
         "capabilities": {
+            "source_bound_paragraph_admission": True,
             "verified_note_prompt_guidance": True,
             "geometry_bound_numeric_artifacts": True,
             "protected_raw_term_segments": True,
@@ -798,7 +799,46 @@ def runtime_behavior_probes() -> dict[str, bool]:
         **_v2215_behavior_probes(),
         **_v2216_behavior_probes(),
         **_v2217_behavior_probes(),
+        **_v2218_behavior_probes(),
     }
+
+
+def _v2218_behavior_probes() -> dict[str, bool]:
+    from tarjomeh.core.paragraph_protocol import decode_paragraphs, encode_paragraph_units
+    from tarjomeh.quality.integrity import PostEditIntegrityGate
+    from tarjomeh.quality.note_evidence import paragraph_note_evidence, text_hash
+
+    intro = "The findings stand."
+    ratio = "The ratio reached 46:1.3 The trend continued."
+    source = intro + "\n\n" + ratio
+    offset = ratio.index(".3") + 1
+    evidence = {
+        "schema": 1, "source_sha256": text_hash(source),
+        "paragraphs": [
+            {"span": [0, len(intro)], "evidence": paragraph_note_evidence(intro, {})},
+            {"span": [len(intro) + 2, len(source)], "evidence": paragraph_note_evidence(ratio, {
+                "superscript_markers": [{
+                    "text": "3", "offset": offset,
+                    "context_before": ratio[:offset], "context_after": ratio[offset + 1:],
+                }],
+            })},
+        ],
+    }
+    gate = PostEditIntegrityGate(note_source=source, note_evidence=evidence)
+    target_intro = "\u06cc\u0627\u0641\u062a\u0647\u200c\u0647\u0627 \u067e\u0627\u0628\u0631\u062c\u0627\u0633\u062a."
+    target_ratio = "\u0646\u0633\u0628\u062a \u0628\u0647 46 \u0628\u0647 1 \u0631\u0633\u06cc\u062f.\u00b3"
+    continuation = "\u0631\u0648\u0646\u062f \u0627\u062f\u0627\u0645\u0647 \u06cc\u0627\u0641\u062a."
+    raw, markers = encode_paragraph_units([target_intro, target_ratio + "\n\n" + continuation])
+    decoded = decode_paragraphs(raw, markers, keep_marked_units=True)
+    faithful = decoded.text
+    relocated = faithful.replace("\u00b3", "").replace(target_intro, target_intro + "\u00b3", 1)
+    fused = target_intro + "\n\n" + target_ratio.replace("46 \u0628\u0647 1", "46:1\u066b3") + "\n\n" + continuation
+    return {"source_bound_paragraph_admission": (
+        decoded.valid and len(faithful.split("\n\n")) == 2 and gate.evaluate(source, faithful).accepted
+        and gate.evaluate(source, faithful, previous=faithful + "\u2079").accepted
+        and any(f.check_id == "source_note_paragraph_mismatch" for f in gate.evaluate(source, relocated).blocking)
+        and any(f.check_id == "source_numeric_artifact_missing" for f in gate.evaluate(source, fused).blocking)
+    )}
 
 
 def _v2217_behavior_probes() -> dict[str, bool]:

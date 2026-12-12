@@ -7,10 +7,21 @@ from dataclasses import dataclass, field
 
 
 _MARKER_RE = re.compile(r"\[\[P(\d{4})\]\]")
+_PARAGRAPH_BREAK = re.compile(r"\r?\n\s*\r?\n")
 
 
 def split_paragraphs(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"\n\s*\n", text or "") if part.strip()]
+
+
+def paragraph_spans(text: str) -> list[tuple[int, int]]:
+    """Offsets of nonempty unmarked paragraphs, without changing text."""
+    starts, ends = [0], []
+    for boundary in _PARAGRAPH_BREAK.finditer(text):
+        ends.append(boundary.start())
+        starts.append(boundary.end())
+    return [(a, b) for a, b in zip(starts, [*ends, len(text)], strict=True)
+            if text[a:b].strip()]
 
 
 def marker_for(index: int) -> str:
@@ -39,7 +50,9 @@ class ParagraphProtocolResult:
     errors: list[str] = field(default_factory=list)
 
 
-def decode_paragraphs(candidate: str, expected_markers: list[str]) -> ParagraphProtocolResult:
+def decode_paragraphs(
+    candidate: str, expected_markers: list[str], *, keep_marked_units: bool = False,
+) -> ParagraphProtocolResult:
     """Validate exact marker identity/order and return marker-free paragraphs."""
     raw = (candidate or "").strip()
     if not expected_markers:
@@ -68,6 +81,9 @@ def decode_paragraphs(candidate: str, expected_markers: list[str]) -> ParagraphP
         body = parts[offset + 1].strip() if offset + 1 < len(parts) else ""
         if not body:
             errors.append("empty_marked_paragraph")
+        if keep_marked_units:
+            # Only the explicit labels establish paragraph boundaries in this view.
+            body = _PARAGRAPH_BREAK.sub("\n", body)
         paragraphs.append(body)
     if len(paragraphs) != len(expected_markers):
         errors.append("paragraph_count_mismatch")

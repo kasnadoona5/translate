@@ -10058,6 +10058,7 @@ class TranslationPipeline:
                 note_evidence=chunks[chunk_index].metadata.get("source_note_evidence_v1"),
                 formula_evidence=chunks[chunk_index].metadata.get("source_formula_evidence_v1"),
                 note_source=chunks[chunk_index].text,
+                source_paragraphs=_chunk_source_paragraphs(chunks[chunk_index]),
                 min_retention_ratio=getattr(
                     self.config.translation, "integrity_min_retention_ratio", 0.65
                 ),
@@ -11331,10 +11332,12 @@ class TranslationPipeline:
         integrity_enabled = bool(
             getattr(self.config.translation, "enable_integrity_gate", True)
         )
+        source_paragraphs = _chunk_source_paragraphs(chunk)
         integrity_gate = PostEditIntegrityGate(
             note_evidence=chunk.metadata.get("source_note_evidence_v1"),
             note_source=chunk.text,
             formula_evidence=chunk.metadata.get("source_formula_evidence_v1"),
+            source_paragraphs=source_paragraphs,
             paragraph_originals=[item for item in reviewed_matches if item.get("original_policy")],
             min_retention_ratio=getattr(
                 self.config.translation, "integrity_min_retention_ratio", 0.65
@@ -11527,7 +11530,6 @@ class TranslationPipeline:
             country=self.config.translation.country,
             term_notes_instruction=term_notes_instruction,
         )
-        source_paragraphs = _chunk_source_paragraphs(chunk)
         n_source_paras = len(chunk.metadata.get("paragraph_indices", [])) or \
             len(source_paragraphs)
         encoded_source, paragraph_markers = encode_paragraph_units(
@@ -11552,6 +11554,7 @@ class TranslationPipeline:
 
         note_evidence = chunk.metadata.get("source_note_evidence_v1")
         note_guidance = note_prompt_guidance(chunk.text, note_evidence)
+        keep_marked_units = bool(note_guidance or chunk.metadata.get("source_formula_evidence_v1"))
 
         def build_translation_prompt(
             source_text: str,
@@ -11806,7 +11809,7 @@ class TranslationPipeline:
                 )
             if use_paragraph_protocol and not obligation_recovery:
                 protocol_result = decode_paragraphs(
-                    translation, paragraph_markers
+                    translation, paragraph_markers, keep_marked_units=keep_marked_units,
                 )
                 self.db.log_chunk_event(
                     job_id, idx, "paragraph_protocol_checked", {
@@ -11834,7 +11837,7 @@ class TranslationPipeline:
                         _recovery_source_text=chunk.text,
                     )
                     protocol_result = decode_paragraphs(
-                        repaired, paragraph_markers
+                        repaired, paragraph_markers, keep_marked_units=keep_marked_units,
                     )
                     self.db.log_chunk_event(
                         job_id, idx, "paragraph_protocol_repair", {
@@ -12075,7 +12078,7 @@ class TranslationPipeline:
                                 _recovery_source_text=group_source,
                             )
                             decoded_group = decode_paragraphs(
-                                raw_group, group_markers
+                                raw_group, group_markers, keep_marked_units=keep_marked_units,
                             )
                             group_diagnostics.update({
                                 "valid": decoded_group.valid,
@@ -12408,7 +12411,7 @@ class TranslationPipeline:
                     protocol_errors: list[str] = []
                     if repair_markers:
                         repair_protocol = decode_paragraphs(
-                            repaired_translation, repair_markers
+                            repaired_translation, repair_markers, keep_marked_units=keep_marked_units,
                         )
                         protocol_valid = repair_protocol.valid
                         protocol_errors = repair_protocol.errors
@@ -13662,7 +13665,7 @@ class TranslationPipeline:
                 proposed_translation = refinement.translation
                 if refinement_markers:
                     refinement_protocol = decode_paragraphs(
-                        proposed_translation, refinement_markers
+                        proposed_translation, refinement_markers, keep_marked_units=keep_marked_units,
                     )
                     self.db.log_chunk_event(
                         job_id, idx, "paragraph_protocol_checked", {
@@ -14153,7 +14156,7 @@ Output ONLY the corrected Persian translation.
                         correction_protocol_errors: list[str] = []
                         if correction_markers:
                             correction_protocol = decode_paragraphs(
-                                proposed_correction, correction_markers
+                                proposed_correction, correction_markers, keep_marked_units=keep_marked_units,
                             )
                             correction_protocol_valid = correction_protocol.valid
                             correction_protocol_errors = correction_protocol.errors
@@ -14212,7 +14215,9 @@ Output ONLY the corrected Persian translation.
                             correction_result = integrity_gate.evaluate(
                                 chunk.text,
                                 proposed_correction,
-                                previous=before_correction,
+                                previous=(
+                                    before_correction if before_correction == last_accepted_translation else ""
+                                ),
                                 stage="glossary_auto_correction",
                                 protected_terms=protected_targets,
                                 protect_inline_english=protect_inline_english,

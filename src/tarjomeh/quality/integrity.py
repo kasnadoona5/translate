@@ -1087,6 +1087,34 @@ def source_note_cue_inventory(
     }
 
 
+def _verified_note_paragraph_mismatches(
+    source: str, candidate: str, evidence: dict,
+) -> list[dict[str, Any]]:
+    from tarjomeh.core.paragraph_protocol import paragraph_spans
+    from tarjomeh.quality.note_evidence import note_paragraph_spans, verified_note_cues
+
+    parts = evidence.get("paragraphs") or []
+    if not parts:
+        return []
+    verified = {cue["marker"] for cue in verified_note_cues(source, evidence)}
+    if not verified:
+        return []
+    sources = note_paragraph_spans(source, evidence)
+    targets = paragraph_spans(candidate)
+    if sources != [tuple(part["span"]) for part in parts] or len(sources) != len(targets):
+        return [{"reason": "paragraph_alignment_unverified",
+                 "source_paragraphs": len(parts), "target_paragraphs": len(targets)}]
+
+    mismatches = []
+    for i, ((a, b), (c, d), part) in enumerate(zip(sources, targets, parts, strict=True)):
+        local = source_note_cue_inventory(source[a:b], candidate[c:d], note_evidence=part["evidence"])
+        missing = [marker for marker in local["missing"] if marker in verified]
+        surplus = [marker for marker in local["surplus"] if marker in verified]
+        if missing or surplus:
+            mismatches.append({"paragraph": i + 1, "missing": missing, "surplus": surplus})
+    return mismatches
+
+
 def available_note_markers(
     text: str,
     required: Counter[str],
@@ -3876,6 +3904,7 @@ class PostEditIntegrityGate:
         note_evidence: dict | None = None,
         note_source: str | None = None,
         formula_evidence: dict | None = None,
+        source_paragraphs: list[str] | None = None,
     ) -> None:
         self.min_retention_ratio = min_retention_ratio
         self.max_growth_ratio = max_growth_ratio
@@ -3883,6 +3912,7 @@ class PostEditIntegrityGate:
         self.note_evidence = note_evidence
         self.note_source = note_source
         self.formula_evidence = formula_evidence
+        self.source_paragraphs = tuple(source_paragraphs or ())
 
     def evaluate(
         self,
@@ -3992,6 +4022,7 @@ class PostEditIntegrityGate:
 
             return project_numeric_artifacts(
                 source, text, evidence, self.formula_evidence, formula_source=self.note_source,
+                source_paragraphs=self.source_paragraphs if source == self.note_source else (),
             )
 
         numeric_source, numeric_target, missing_artifacts, artifacts = numeric_view(candidate)
@@ -4047,8 +4078,14 @@ class PostEditIntegrityGate:
                 "candidate_sha256": hashlib.sha256(candidate.encode("utf-8")).hexdigest(),
                 **source_note_cue_inventory(source, candidate, note_evidence=evidence),
             }
-        if previous:
-            required_notes |= Counter(extract_note_markers(previous))
+            mismatches = _verified_note_paragraph_mismatches(source, candidate, evidence)
+            if mismatches:
+                result.source_note_evidence["paragraph_mismatches"] = mismatches
+                add(
+                    "source_note_paragraph_mismatch", "blocking",
+                    "Verified note markers could not be matched in their aligned source paragraphs.",
+                    mismatches=mismatches,
+                )
         missing_note_counts = required_notes - available_note_markers(
             candidate, required_notes, source=source, note_evidence=evidence
         )
