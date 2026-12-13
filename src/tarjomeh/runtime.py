@@ -6,7 +6,7 @@ from collections import Counter
 import hashlib
 from typing import Any
 
-RUNTIME_RELEASE = "v22.18"
+RUNTIME_RELEASE = "v22.19"
 RUNTIME_REVISION = 1
 
 
@@ -21,6 +21,8 @@ def runtime_capabilities() -> dict[str, Any]:
         "release": RUNTIME_RELEASE,
         "revision": RUNTIME_REVISION,
         "capabilities": {
+            "geometry_bound_split_digit_note": True,
+            "truthful_saved_prefix_publication": True,
             "source_bound_paragraph_admission": True,
             "verified_note_prompt_guidance": True,
             "geometry_bound_numeric_artifacts": True,
@@ -800,6 +802,38 @@ def runtime_behavior_probes() -> dict[str, bool]:
         **_v2216_behavior_probes(),
         **_v2217_behavior_probes(),
         **_v2218_behavior_probes(),
+        **_v2219_behavior_probes(),
+    }
+
+
+def _v2219_behavior_probes() -> dict[str, bool]:
+    from tarjomeh.jobs.output_coverage import publication_audit_state
+    from tarjomeh.parsers.pdf_parser import _join_span_texts, _line_superscript_markers
+    from tarjomeh.quality.integrity import PostEditIntegrityGate
+    from tarjomeh.quality.note_evidence import paragraph_note_evidence
+
+    spans = [{"text": "The example ends. "}, {"text": "1 0 ", "flags": 1}]
+    offsets: dict[int, int] = {}
+    source = _join_span_texts(spans, offsets)
+    evidence = paragraph_note_evidence(source, {
+        "superscript_markers": _line_superscript_markers(spans, source, offsets),
+    })
+    gate = PostEditIntegrityGate(note_source=source, note_evidence=evidence)
+    target = "The example ends."
+    absent = publication_audit_state({"status": "paused"}, 3, False, {}, [])
+    failed = publication_audit_state(
+        {"status": "paused"}, 3, False, {"latest_publication": {"output_path": "expected.docx"}}, [],
+    )
+    return {
+        "geometry_bound_split_digit_note": (
+            [cue["marker"] for cue in evidence["cues"]] == ["10"]
+            and gate.evaluate(source, target + "\u00b9\u2070").accepted
+            and not gate.evaluate(source, target + " 1 0").accepted
+        ),
+        "truthful_saved_prefix_publication": (
+            absent["state"] == "not_published" and not absent["hard_failure"]
+            and failed["hard_failure"] == "output_missing_or_invalid"
+        ),
     }
 
 

@@ -206,10 +206,14 @@ def _line_superscript_markers(
     superscript_flag = int(getattr(fitz, "TEXT_FONT_SUPERSCRIPT", 1))
     for span in spans:
         value = str(span.get("text", "")).strip()
+        split_digits = (
+            bool(re.fullmatch(r"[0-9](?:[ \t\u00a0]*[0-9]){1,2}", value))
+            and not value.isdecimal()
+        )
         if (
             not value
             or not int(span.get("flags", 0)) & superscript_flag
-            or not _SUPERSCRIPT_MARKER_RE.fullmatch(value)
+            or not (_SUPERSCRIPT_MARKER_RE.fullmatch(value) or split_digits)
         ):
             continue
         if offsets is None:
@@ -218,9 +222,12 @@ def _line_superscript_markers(
             offset = offsets.get(id(span), -1)
         if offset < 0 or line_text[offset:offset + len(value)] != value:
             continue
+        if split_digits and not split_digit_note_boundary(line_text[:offset]):
+            continue
         cursor = offset + len(value)
         markers.append({
             "text": value,
+            **({"split_digit_span": True} if split_digits else {}),
             "relative_position": round(
                 (offset + len(value) / 2) / max(1, len(line_text)), 6
             ),
@@ -233,6 +240,14 @@ def _line_superscript_markers(
             ],
         })
     return markers
+
+
+def split_digit_note_boundary(before: str) -> bool:
+    """Avoid interpreting spaced exponents or numeric expressions as notes."""
+    before = before.rstrip()
+    return bool(re.search(r"[.!?][\])\"']*$", before)) and not re.search(
+        r"[=+*/^]\s*\S*$", before
+    )
 
 
 def _block_formula_geometry(block: dict) -> list[dict]:
@@ -311,6 +326,7 @@ def _markers_in_text(
         seen.add(offset)
         kept.append({
             "text": raw,
+            **({"split_digit_span": True} if record.get("split_digit_span") is True else {}),
             "offset": offset,
             "relative_position": round(
                 (offset + len(raw) / 2) / max(1, len(text)), 6
@@ -501,6 +517,7 @@ def _extract_page_blocks(
                 absolute = consumed + local * len(line_text)
                 superscript_markers.append({
                     "text": str(marker.get("text", "")),
+                    **({"split_digit_span": True} if marker.get("split_digit_span") is True else {}),
                     "relative_position": round(
                         absolute / max(1, raw_line_chars), 6
                     ),

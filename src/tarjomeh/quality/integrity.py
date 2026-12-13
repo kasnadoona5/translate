@@ -862,22 +862,32 @@ def extract_note_markers(
     Attached punctuation is conservative source evidence. Spaced forms are
     accepted only when comparing a target against source-confirmed markers.
     """
-    markers = [
-        (match.group(1) or match.group(2).translate(_SUPERSCRIPT_MAP))
-        .translate(_DIGIT_MAP)
-        for match in _NOTE_RE.finditer(text or "")
-    ]
-    markers.extend(match.group("marker") for match in _plain_note_matches(
-        text, allow_spaced=allow_spaced
-    ))
+    cues = []
     if note_evidence is not None:
         from tarjomeh.quality.note_evidence import verified_note_cues
 
+        cues = verified_note_cues(text, note_evidence)
+    split_spans = [(cue["start"], cue["end"]) for cue in cues
+                   if cue["record"].get("split_digit_span") is True]
+
+    def eligible(span: tuple[int, int]) -> bool:
+        return not any(span[0] < end and span[1] > start for start, end in split_spans)
+
+    rich = [match for match in _NOTE_RE.finditer(text or "")
+            if eligible(match.span(1 if match.group(1) is not None else 2))]
+    plain = [match for match in _plain_note_matches(text, allow_spaced=allow_spaced)
+             if eligible(match.span("marker"))]
+    markers = [
+        (match.group(1) or match.group(2).translate(_SUPERSCRIPT_MAP))
+        .translate(_DIGIT_MAP)
+        for match in rich
+    ]
+    markers.extend(match.group("marker") for match in plain)
+    if cues:
         occupied = [match.span(1 if match.group(1) is not None else 2)
-                    for match in _NOTE_RE.finditer(text or "")]
-        occupied.extend(match.span("marker") for match in _plain_note_matches(
-            text, allow_spaced=allow_spaced))
-        for cue in verified_note_cues(text, note_evidence):
+                    for match in rich]
+        occupied.extend(match.span("marker") for match in plain)
+        for cue in cues:
             if not any(cue["start"] < end and cue["end"] > start for start, end in occupied):
                 markers.append(cue["marker"])
     return markers

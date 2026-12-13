@@ -110,6 +110,12 @@ def source_superscript_spans(
         if source_text and locate_source_marker(source_text, record) is None:
             continue
         normalized = raw.translate(_DIGIT_TO_ASCII)
+        if record.get("split_digit_span") is True:
+            cue = next((cue for cue in (evidence or {}).get("cues", [])
+                        if cue["record"] == record), None)
+            if cue is None:
+                continue
+            normalized = cue["marker"]
         if source_text and normalized.isdigit():
             inventory = source_note_cue_inventory(
                 source_text, text or "",

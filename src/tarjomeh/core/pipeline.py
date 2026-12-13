@@ -9398,6 +9398,8 @@ class TranslationPipeline:
         output_path: Path,
         render_ledger: RenderChangeLedger,
         output_format: str,
+        *,
+        pending_artifacts: dict[str, Any] | None = None,
     ) -> None:
         """Publish an export only when canonical, rendered and DOCX text agree.
 
@@ -9410,10 +9412,17 @@ class TranslationPipeline:
             f".{output_path.stem}.render-{uuid.uuid4().hex}.tmp{output_path.suffix}"
         )
         bilingual_mode = self.config.output.bilingual_mode
+
+        def record_identity(value: dict[str, Any]) -> None:
+            if pending_artifacts is None:
+                self.db.save_job_artifact(job_id, "render_identity_audit", value)
+            else:
+                pending_artifacts["render_identity_audit"] = value
+
         try:
             render_audit = render_ledger.audit(document=trans_doc)
             if not render_audit["export_document_matches_ledger"]:
-                self.db.save_job_artifact(job_id, "render_identity_audit", {
+                record_identity({
                     "render": render_audit,
                     "delivered": {
                         "mapping": "not_exported",
@@ -9454,7 +9463,7 @@ class TranslationPipeline:
                     and (delivered_audit["passed"] if str(output_format).lower() == "docx" else True)
                 ),
             }
-            self.db.save_job_artifact(job_id, "render_identity_audit", identity)
+            record_identity(identity)
             if not identity["passed"]:
                 failed_part = (
                     "canonical-to-render proof" if not render_audit["passed"] else "DOCX read-back"
@@ -9506,6 +9515,14 @@ class TranslationPipeline:
                 job_id, output_path, output_format=output_format,
                 bilingual_mode=bilingual_mode, saved_prefix=True,
             )
+        except Exception as exc:
+            try:
+                self.db.log_chunk_event(job_id, -1, "saved_prefix_export_failed", {
+                    "error_type": type(exc).__name__, "publication_kind": "saved_prefix_review",
+                })
+            except Exception:
+                logger.exception("Could not record saved-prefix export failure")
+            raise
         finally:
             self._stop_lease_heartbeat()
             self.db.release_worker(job_id, self.worker_id, reason='saved_prefix_export_finished')
@@ -9541,10 +9558,20 @@ class TranslationPipeline:
                              or output_path.is_symlink()
                              or output_path.resolve() == input_path.resolve()):
             raise ValueError('Saved-prefix export requires a separate regular DOCX output path')
-        if saved_prefix and job.get('source_sha256'):
+        publication_source_hash = None
+        pending_artifacts: dict[str, Any] = {}
+
+        def record_artifact(job_id: str, key: str, value: Any) -> None:
+            if saved_prefix:
+                pending_artifacts[key] = value
+            else:
+                self.db.save_job_artifact(job_id, key, value)
+
+        if saved_prefix:
             with input_path.open('rb') as source_stream:
-                if hashlib.file_digest(source_stream, 'sha256').hexdigest() != job['source_sha256']:
-                    raise ValueError('Saved-prefix export source file changed after job creation')
+                publication_source_hash = hashlib.file_digest(source_stream, 'sha256').hexdigest()
+            if job.get('source_sha256') and publication_source_hash != job['source_sha256']:
+                raise ValueError('Saved-prefix export source file changed after job creation')
         structure_artifact = self.db.get_job_artifact(
             job_id, "document_structure_version"
         ) or {}
@@ -9560,7 +9587,8 @@ class TranslationPipeline:
             from tarjomeh.jobs.saved_prefix import saved_prefix_count
 
             count = saved_prefix_count(chunks, records)
-            identities = (self.db.get_job_artifact(job_id, 'canonical_chunk_paragraphs_v1') or {}).get('chunks', {})
+            saved_identity_artifact = self.db.get_job_artifact(job_id, 'canonical_chunk_paragraphs_v1') or {}
+            identities = saved_identity_artifact.get('chunks', {})
             by_index = {r['chunk_index']: r for r in records}
             for chunk in chunks[:count]:
                 identity = identities.get(str(chunk.index), {})
@@ -9592,8 +9620,9 @@ class TranslationPipeline:
                 + ", ".join(str(i) for i in missing[:20])
             )
 
+        assembly_options = {"verified_identities": identities} if saved_prefix else {}
         trans_doc = self._assemble_translated_document(
-            document, chunks, translations, job_id=job_id
+            document, chunks, translations, job_id=job_id, **assembly_options,
         )
         if saved_prefix:
             trans_doc.paragraphs = [p for p in trans_doc.paragraphs if p.index in included_paragraphs]
@@ -9610,7 +9639,7 @@ class TranslationPipeline:
         protocol_audit = render_ledger.step(
             "protocol_sanitation", sanitize_document_protocol_artifacts
         )
-        self.db.save_job_artifact(
+        record_artifact(
             job_id, "protocol_integrity_audit", protocol_audit
         )
         if protocol_audit["remaining_artifact_count"]:
@@ -9645,10 +9674,10 @@ class TranslationPipeline:
             "original_fragment_reconciliation",
             reconcile_redundant_original_fragments, dict(proper_nouns)
         )
-        self.db.save_job_artifact(
+        record_artifact(
             job_id, "original_fragment_reconciliation", fragment_audit
         )
-        self.db.save_job_artifact(
+        record_artifact(
             job_id, "citation_format_audit", citation_audit
         )
         original_audit = render_ledger.step(
@@ -9658,7 +9687,7 @@ class TranslationPipeline:
         )
         original_audit["stage"] = "before_final_anchor_reconciliation"
         original_audit_passes = [original_audit]
-        self.db.save_job_artifact(
+        record_artifact(
             job_id,
             "english_original_audit",
             merge_inline_english_original_audits(original_audit_passes),
@@ -9685,7 +9714,7 @@ class TranslationPipeline:
                 ),
                 "final_reconciliation": True,
             })
-            self.db.save_job_artifact(
+            record_artifact(
                 job_id, "english_original_anchor_audit", anchor_audit
             )
             final_citation_audit = render_ledger.step(
@@ -9702,7 +9731,7 @@ class TranslationPipeline:
                 + list(final_fragment_audit.get("changes", []) or []),
                 "final_anchor_reconciliation": True,
             }
-            self.db.save_job_artifact(
+            record_artifact(
                 job_id, "original_fragment_reconciliation", fragment_audit
             )
             citation_audit = {
@@ -9712,7 +9741,7 @@ class TranslationPipeline:
                 + list(final_citation_audit.get("changes", []) or []),
                 "final_anchor_reconciliation": True,
             }
-            self.db.save_job_artifact(
+            record_artifact(
                 job_id, "citation_format_audit", citation_audit
             )
             post_fragment_anchor_audit = cast(
@@ -9739,7 +9768,7 @@ class TranslationPipeline:
                 ),
                 "final_reconciliation_stage": "after_fragment_cleanup",
             })
-            self.db.save_job_artifact(
+            record_artifact(
                 job_id, "english_original_anchor_audit", anchor_audit
             )
             citation_audit = {
@@ -9750,7 +9779,7 @@ class TranslationPipeline:
                 "final_anchor_reconciliation": True,
                 "final_reconciliation_stage": "after_fragment_cleanup",
             }
-            self.db.save_job_artifact(
+            record_artifact(
                 job_id, "citation_format_audit", citation_audit
             )
             original_audit = render_ledger.step(
@@ -9759,7 +9788,7 @@ class TranslationPipeline:
             )
             original_audit["stage"] = "after_fragment_cleanup"
             original_audit_passes.append(original_audit)
-            self.db.save_job_artifact(
+            record_artifact(
                 job_id,
                 "english_original_audit",
                 merge_inline_english_original_audits(original_audit_passes),
@@ -9802,13 +9831,13 @@ class TranslationPipeline:
                 allowed_originals=tuple(proper_nouns),
             )
         )
-        self.db.save_job_artifact(
+        record_artifact(
             job_id, "final_rendered_language_repair", rendered_language_repair
         )
         identifier_audit = render_ledger.step(
             "identifier_restoration", restore_document_source_identifiers
         )
-        self.db.save_job_artifact(
+        record_artifact(
             job_id, "final_identifier_reconciliation", identifier_audit
         )
         final_original_audit = render_ledger.step(
@@ -9824,7 +9853,7 @@ class TranslationPipeline:
         original_audit["final_reconciliation_stage"] = (
             "final_rendered_document"
         )
-        self.db.save_job_artifact(
+        record_artifact(
             job_id, "english_original_audit", original_audit
         )
         final_text_audit = audit_document_final_text(
@@ -9832,22 +9861,37 @@ class TranslationPipeline:
             allowed_originals=tuple(proper_nouns),
             anchor_context={"authorized": dict(proper_nouns), "aliases": noun_aliases},
         )
-        self.db.save_job_artifact(
+        record_artifact(
             job_id, "final_text_quality_audit", final_text_audit
         )
         exporter_cls = get_exporter(fmt)
         exporter = exporter_cls(self.config.to_dict().get(fmt))
-        self._export_with_render_identity(
-            job_id, trans_doc, exporter, output_path, render_ledger, fmt
-        )
         if saved_prefix:
+            stem = output_path.stem.removesuffix('_PARTIAL_REVIEW')
+            output_path = output_path.with_name(f'{stem}_{uuid.uuid4().hex}_PARTIAL_REVIEW.docx')
+            self._export_with_render_identity(
+                job_id, trans_doc, exporter, output_path, render_ledger, fmt,
+                pending_artifacts=pending_artifacts,
+            )
+            with input_path.open('rb') as source_stream:
+                if hashlib.file_digest(source_stream, 'sha256').hexdigest() != publication_source_hash:
+                    raise ValueError('Saved-prefix source changed while rendering')
+            # An ambiguous DB commit must never result in deleting a referenced file.
             self.db.publish_saved_prefix(
                 job_id, self.worker_id, output_path, canonical_identity,
                 total_selected_chunks=total_chunks,
                 output_sha256=hashlib.sha256(output_path.read_bytes()).hexdigest(),
                 output_bytes=output_path.stat().st_size,
+                expected_source_hash=job.get('source_sha256'),
+                expected_chunks=[(c.text, translations[c.index]) for c in chunks],
+                saved_identity_artifact=saved_identity_artifact,
+                publication_artifacts=pending_artifacts,
             )
-        elif persist_job_output:
+            return output_path
+        self._export_with_render_identity(
+            job_id, trans_doc, exporter, output_path, render_ledger, fmt,
+        )
+        if persist_job_output:
             self.db.update_job_status(
                 job_id,
                 job.get("raw_status", job["status"]),
@@ -10566,6 +10610,7 @@ class TranslationPipeline:
         translations: dict[int, str],
         *,
         job_id: str | None = None,
+        verified_identities: dict[str, Any] | None = None,
     ) -> TranslatedDocument:
         """Assemble translated chunks into document paragraphs."""
         original_paragraphs = document.all_paragraphs
@@ -10575,7 +10620,10 @@ class TranslationPipeline:
             self.db.get_job_artifact(job_id, "canonical_chunk_paragraphs_v1")
             if job_id else None
         ) or {}
-        identities = identity_artifact.get("chunks", {})
+        identities = (
+            verified_identities if verified_identities is not None
+            else identity_artifact.get("chunks", {})
+        )
         if not isinstance(identities, dict):
             identities = {}
 
@@ -10592,6 +10640,8 @@ class TranslationPipeline:
                 chunk_translation, identities.get(str(idx))
             )
             if tgt_paras is None:
+                if verified_identities is not None:
+                    raise ValueError("Saved-prefix export lost its verified paragraph identity")
                 canonical_translation, reconstructed_identity = (
                     _canonical_chunk_paragraph_identity(chunk, chunk_translation)
                 )

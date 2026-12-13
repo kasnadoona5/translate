@@ -115,6 +115,8 @@ def project_numeric_artifacts(
     source_masks = []
     for cue in verified_note_cues(source, notes):
         start, end = cue["start"], cue["end"]
+        if cue["record"].get("split_digit_span") is True:
+            source_masks.append((start, end))
         prefix = source[max(0, start - 100):start].translate(_DIGITS)
         ratio = _SOURCE_RATIO_TAIL.search(prefix)
         if ratio and start >= 2 and source[start - 2].isdecimal():
@@ -131,7 +133,7 @@ def project_numeric_artifacts(
                 if offset <= start < end <= offset + len(source):
                     obligations.append(("co2", start - offset, end - offset, ()))
     if not obligations:
-        return source, target, [], []
+        return _mask(source, source_masks), target, [], []
 
     sources, targets = note_paragraph_spans(source, notes), paragraph_spans(target)
     if (

@@ -4,8 +4,61 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+import zipfile
 from pathlib import Path
 from typing import Any
+
+
+def publication_file_is_valid(path: Path | None) -> bool:
+    try:
+        if path is None or path.is_symlink() or not path.is_file() or path.stat().st_size <= 0:
+            return False
+        if path.suffix.lower() != ".docx":
+            return True
+        with zipfile.ZipFile(path) as file:
+            return "word/document.xml" in file.namelist()
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def publication_audit_state(
+    job: dict[str, Any], saved_count: int, output_valid: bool,
+    checkpoints: dict[str, Any], events: list[dict[str, Any]], checkpoint_error: str = "",
+) -> dict[str, Any]:
+    """Classify evidence, never turn a paused prefix into export permission."""
+    status = job.get("raw_status", job.get("status"))
+    checkpoints = checkpoints if isinstance(checkpoints, dict) else {}
+    pending = checkpoints.get("pending")
+    pending = pending if isinstance(pending, dict) else {}
+    receipt = checkpoints.get("latest_publication")
+    receipt = receipt if isinstance(receipt, dict) else {}
+    latest_review_export = next(
+        (event for event in reversed(events)
+         if event.get("event_type") in {"saved_prefix_published", "saved_prefix_export_failed"}),
+        {},
+    )
+    hard = review = None
+    if checkpoint_error:
+        state, hard = "invalid", checkpoint_error
+    elif pending.get("last_failure_at") or pending.get("last_error"):
+        state, hard = "failed", "checkpoint_publication_failed"
+    elif (latest_review_export.get("event_type") == "saved_prefix_export_failed"
+          and str(latest_review_export.get("timestamp") or "") >= str(receipt.get("published_at") or "")):
+        state, hard = "failed", "saved_prefix_export_failed"
+    elif (receipt or job.get("output_path") or status == "completed") and not output_valid:
+        state, hard = "invalid", "output_missing_or_invalid"
+    elif output_valid:
+        state = "artifact_present" if receipt else "unverified_history"
+        if not receipt:
+            review = "publication_receipt_unavailable"
+    elif pending:
+        state, review = "pending", "publication_pending"
+    elif status in {"paused", "paused_error"} and saved_count:
+        state, review = "not_published", "saved_prefix_not_published"
+    else:
+        state = "unknown"
+    return {"state": state, "hard_failure": hard, "review_signal": review,
+            "authority": "publication_evidence_only_not_semantic_certification"}
 
 
 def output_coverage(

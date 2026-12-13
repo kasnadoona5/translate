@@ -23,7 +23,7 @@ def saved(tmp_path):
     source.write_text('First source.\n\nSecond source.\n\nLater source.', encoding='utf-8')
     config = TarjomehConfig()
     config.output.format = 'docx'
-    config.output.term_notes = 'none'
+    config.output.term_notes = 'inline'
     chunks = [Chunk(index=i, text=t, chapter_title='Section', section_title='', metadata={'paragraph_indices': [i]})
               for i, t in enumerate(('First source.', 'Second source.', 'Later source.'))]
     document = Document(title='Synthetic book', chapters=[Chapter(title='Section', sections=[Section(
@@ -111,14 +111,82 @@ def test_saved_prefix_tamper_cannot_publish_or_overwrite_previous_file(saved, mo
     path = Path(pipeline.db.get_job('sample')['input_path']).with_name('protected.docx')
     path.write_bytes(b'previous publication')
     original = pipeline._export_with_render_identity
-    def tamper(job, document, exporter, output, ledger, fmt):
+    def tamper(job, document, exporter, output, ledger, fmt, **kwargs):
         document.paragraphs[0].translated_text += ' UNEXPLAINED'
-        return original(job, document, exporter, output, ledger, fmt)
+        return original(job, document, exporter, output, ledger, fmt, **kwargs)
     monkeypatch.setattr(pipeline, '_export_with_render_identity', tamper)
     with pytest.raises(RuntimeError, match='Export blocked'):
         pipeline.export_completed_job('sample', path, saved_prefix=True)
     assert path.read_bytes() == b'previous publication'
     assert pipeline.db.get_worker_lease('sample')['state'] == 'released'
+
+
+def test_registration_failure_preserves_previous_file_pointer_and_receipts(saved, monkeypatch):
+    pipeline, _ = saved
+    db = pipeline.db
+    previous = pipeline.export_completed_job('sample', saved_prefix=True)
+    original_bytes = previous.read_bytes()
+    before = tuple(db.get_job_artifact('sample', key) for key in (
+        'render_identity_audit', 'canonical_document_identity', 'chapter_checkpoints',
+        'final_text_quality_audit', 'protocol_integrity_audit',
+    ))
+
+    def fail(_job, _worker, candidate, *_args, **_kwargs):
+        assert candidate.is_file()
+        assert candidate != previous
+        raise RuntimeError('registration failed')
+
+    monkeypatch.setattr(db, 'publish_saved_prefix', fail)
+    with pytest.raises(RuntimeError, match='registration failed'):
+        pipeline.export_completed_job('sample', previous, saved_prefix=True)
+    assert previous.read_bytes() == original_bytes
+    assert Path(db.get_job('sample')['output_path']) == previous
+    assert before == tuple(db.get_job_artifact('sample', key) for key in (
+        'render_identity_audit', 'canonical_document_identity', 'chapter_checkpoints',
+        'final_text_quality_audit', 'protocol_integrity_audit',
+    ))
+
+
+def test_saved_prefix_web_claims_a_real_lease_once(saved, monkeypatch):
+    from tarjomeh.web.app import create_app
+
+    pipeline, _ = saved
+    db = pipeline.db
+    pipeline.close = MagicMock()
+    monkeypatch.setenv('UI_SECRET_TOKEN', 'test-token')
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'unusable-test-key')
+    client = create_app().test_client()
+    monkeypatch.setattr('tarjomeh.jobs.database.JobDatabase', lambda: db)
+    monkeypatch.setattr('tarjomeh.core.pipeline.TranslationPipeline', lambda _config: pipeline)
+    request = dict(headers={'Authorization': 'Bearer test-token'}, json={'scope': 'saved_prefix'})
+    db.claim_worker('sample', 'other-worker')
+    denied = client.post('/api/jobs/sample/export', **request)
+    assert denied.status_code == 409, denied.json
+    assert db.get_worker_lease('sample')['worker_id'] == 'other-worker'
+    db.release_worker('sample', 'other-worker')
+    response = client.post('/api/jobs/sample/export', **request)
+    assert response.status_code == 200, response.json
+    assert Path(response.json['output_path']).is_file()
+    assert db.get_worker_lease('sample')['state'] == 'released'
+
+
+def test_saved_prefix_registration_checks_exact_bytes_despite_legacy_surface_hash(saved, monkeypatch):
+    pipeline, _ = saved
+    db = pipeline.db
+    previous = pipeline.export_completed_job('sample', saved_prefix=True)
+    original = db.publish_saved_prefix
+    original_bytes = previous.read_bytes()
+
+    def raced(job, worker, candidate, identity, **kwargs):
+        target = db.get_chunk(job, 0)['translation']
+        db.update_chunk(job, 0, 'completed', target.replace(' ', '  ', 1))
+        return original(job, worker, candidate, identity, **kwargs)
+
+    monkeypatch.setattr(db, 'publish_saved_prefix', raced)
+    with pytest.raises(RuntimeError, match='canonical bytes changed'):
+        pipeline.export_completed_job('sample', saved_prefix=True)
+    assert previous.read_bytes() == original_bytes
+    assert Path(db.get_job('sample')['output_path']) == previous
 
 
 def test_saved_prefix_does_not_silently_change_format_or_selection(saved):
@@ -159,7 +227,7 @@ def test_protected_publication_identity_survives_render_failure(saved, monkeypat
     old_checkpoint = {'version': 3, 'latest_publication': {'old': 'publication'}}
     db.save_job_artifact('sample', 'canonical_document_identity', old_identity)
     db.save_job_artifact('sample', 'chapter_checkpoints', old_checkpoint)
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise RuntimeError('Export blocked: injected read-back mismatch')
     monkeypatch.setattr(pipeline, '_export_with_render_identity', fail)
     with pytest.raises(RuntimeError, match='Export blocked'):

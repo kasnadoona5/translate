@@ -2201,7 +2201,7 @@ def _register_api(app: Flask) -> None:
             return jsonify({'error': 'Unknown export scope'}), 400
         fmt = data.get("format") or job.get("config", {}).get("output", {}).get("format", "docx")
         bilingual = data.get("bilingual_mode") or job.get("config", {}).get("output", {}).get("bilingual_mode")
-        if not _try_claim_job(job_id):
+        if not _try_claim_job(job_id, persist=(scope != 'saved_prefix')):
             return jsonify(
                 {"error": "Job is busy; wait for its canonical checkpoint before exporting"}
             ), 409

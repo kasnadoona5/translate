@@ -28,7 +28,7 @@ def paragraph_note_evidence(source: str, metadata: dict[str, Any]) -> dict[str, 
     A superscript inside a formula, identifier or leading enumeration is not
     enough to prove a note. Unlocated and stale records stay diagnostic only.
     """
-    from tarjomeh.parsers.pdf_parser import locate_source_marker
+    from tarjomeh.parsers.pdf_parser import locate_source_marker, split_digit_note_boundary
 
     cues, rejected = {}, []
     records = metadata.get("superscript_markers", []) or []
@@ -41,6 +41,12 @@ def paragraph_note_evidence(source: str, metadata: dict[str, Any]) -> dict[str, 
         raw = str(record.get("text", "")).strip()
         marker = raw.translate(_DIGITS).translate(_SUPER)
         offset = locate_source_marker(source, record)
+        if (
+            record.get("split_digit_span") is True and offset is not None
+            and re.fullmatch(r"[0-9](?:[ \t\u00a0]*[0-9]){1,2}", marker)
+            and split_digit_note_boundary(source[:offset])
+        ):
+            marker = re.sub(r"[ \t\u00a0]", "", marker)
         reason = ""
         if not re.fullmatch(r"[0-9]{1,3}", marker):
             reason = "not_numeric_note"
@@ -152,6 +158,8 @@ def scoped_note_evidence(source: str, original: str, evidence: dict | None) -> d
         if offset <= cue["start"] < cue["end"] <= offset + len(source):
             start, end = cue["start"] - offset, cue["end"] - offset
             records.append({"text": source[start:end], "offset": start,
+                            **({"split_digit_span": True}
+                               if cue["record"].get("split_digit_span") is True else {}),
                             "context_before": source[max(0, start - 24):start],
                             "context_after": source[end:end + 24]})
     return paragraph_note_evidence(source, {"superscript_markers": records})
